@@ -17,8 +17,15 @@ NO_CHARGER = {"AC": {"online": "0"}, "ucsi-source-psy-USBC000:001": {"online": "
 
 @pytest.fixture(autouse=True)
 def _quiet(monkeypatch):
-    monkeypatch.setattr(cli.time, "sleep", lambda seconds: None)
+    clock = [0.0]  # sleeping only moves this clock
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(cli.time, "sleep", sleep)
+    monkeypatch.setattr(cli.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(control, "elevate", lambda interactive: ["pkexec"])
+    monkeypatch.setattr(cli, "notify", lambda summary, body: None)
 
 
 def run(capsys, *args):
@@ -96,6 +103,85 @@ def test_cancelled(tree, capsys, monkeypatch):
 
     monkeypatch.setattr(control, "write", cancelled)
     assert run(capsys, "pause") == (1, [], "Cancelled.")
+
+
+class FakeWriter:
+    """A stand-in for control.Writer: tee kept open, with the firmware answering."""
+
+    def __init__(self, root, log, charges_by=0, **after):
+        self.root, self.log, self.charges_by, self.after = root, log, charges_by, after
+
+    def __call__(self, paths, elevation, probe):
+        self.log.append(("probe", probe))
+        return self
+
+    def check(self):
+        # Each look at the battery finds it a little fuller.
+        capacity = self.root / "BAT0" / "capacity"
+        capacity.write_text(f"{int(capacity.read_text()) + self.charges_by}\n")
+
+    def write(self, value):
+        self.log.append(("write", value))
+        for attr, text in self.after.items():
+            (self.root / "BAT0" / attr).write_text(text + "\n")
+
+    def close(self):
+        self.log.append(("close",))
+        return None
+
+
+def test_stop_at(tree, capsys, monkeypatch):
+    root, log, notes = tree("thinkpad-t14s-gen4"), [], []
+    monkeypatch.setattr(control, "Writer", FakeWriter(root, log, charges_by=1, **PAUSED))
+    monkeypatch.setattr(cli, "notify", lambda summary, body: notes.append(summary))
+    code, out, err = run(capsys, "stop-at", "40")  # 37% now: three looks until 40%
+    assert (code, err) == (0, "")
+    assert out == [
+        "Charging will stop at 40%. Waiting… (Ctrl-C to cancel)",
+        "Charging stopped at 40%.",
+        "40% · Paused · running on the charger",
+        "65 W charger · enough on its own",
+    ]
+    assert log == [("probe", "auto"), ("write", "inhibit-charge"), ("close",)]
+    assert notes == ["Charging stopped at 40%"]
+
+
+def test_stop_at_a_level_already_reached(tree, capsys, monkeypatch):
+    root, log = tree("thinkpad-t14s-gen4"), []
+    monkeypatch.setattr(control, "Writer", FakeWriter(root, log, **PAUSED))
+    code, out, _ = run(capsys, "stop-at", "30%")
+    assert (code, out[1]) == (0, "Charging stopped at 37%.")
+    assert ("write", "inhibit-charge") in log
+
+
+def test_stop_at_when_charging_does_not_pause(tree, capsys, monkeypatch):
+    root, log = tree("thinkpad-t14s-gen4"), []
+    monkeypatch.setattr(control, "Writer", FakeWriter(root, log))  # the firmware ignores it
+    code, _, err = run(capsys, "stop-at", "30")
+    assert (code, err) == (1, "Charging didn't pause.")
+    assert log[-1] == ("close",)
+
+
+def test_stop_at_cancelled(tree, capsys, monkeypatch):
+    tree("thinkpad-t14s-gen4")
+
+    def cancelled(paths, elevation, probe):
+        raise ControlError("Cancelled.")
+
+    monkeypatch.setattr(control, "Writer", cancelled)
+    assert run(capsys, "stop-at", "80") == (1, [], "Cancelled.")
+
+
+def test_stop_at_on_a_laptop_that_cannot(tree, capsys):
+    tree("synthetic-limit-only")
+    assert run(capsys, "stop-at", "80") == (1, [], "This laptop only supports a charge limit")
+
+
+@pytest.mark.parametrize("percent", ["0", "100", "150", "eighty"])
+def test_stop_at_needs_a_percentage(capsys, percent):
+    with pytest.raises(SystemExit):
+        cli.main(["stop-at", percent])
+    assert "choose a percentage from 1 to 99" in capsys.readouterr().err
 
 
 def test_menu_entry(capsys, tmp_path, monkeypatch):

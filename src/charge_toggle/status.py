@@ -8,6 +8,8 @@ from charge_toggle.sysfs import FORCE, PAUSE, Battery, PowerState
 
 NOISE_W = 0.5  # battery discharge on AC below this is measurement noise
 SUSTAIN_S = 10  # a shortfall must last this long; CPU boost peaks are shorter
+LIMITS = range(1, 100)  # the levels charging can be stopped at
+DEFAULT_LIMIT = 80
 
 
 @dataclass(frozen=True)
@@ -74,6 +76,17 @@ class View:
     note: str | None
     weak: bool  # the charger can't power the laptop on its own
     shortfall: float  # watts the battery supplies while plugged in
+
+
+def reached(s: Status, limit: int) -> bool:
+    """The battery is charging and has reached the limit: time to pause."""
+    return (
+        s.can_pause
+        and not s.paused
+        and s.battery == "Charging"
+        and s.level is not None
+        and s.level >= limit
+    )
 
 
 def shortfall(s: Status) -> float:

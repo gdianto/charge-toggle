@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import shutil
+import subprocess
 import sys
 import time
 
 from charge_toggle import __version__, control, desktop
-from charge_toggle.status import Status, describe
+from charge_toggle.status import LIMITS, Status, describe, reached
 from charge_toggle.sysfs import AUTO, PAUSE, read_power_state
+
+WAIT_S = 2  # how often stop-at looks at the battery
 
 
 def current() -> Status:
@@ -46,18 +50,79 @@ def set_charging(pause: bool) -> int:
     except control.ControlError as e:
         print(e, file=sys.stderr)
         return 1
-    # The firmware takes a moment to follow.
+    show(follow(pause))
+    return 0
+
+
+def follow(pause: bool) -> Status:
+    """The status once the firmware has followed a change; it takes a moment."""
     deadline = time.monotonic() + 15
     s = current()
     while time.monotonic() < deadline and not settled(s, pause):
         time.sleep(1)
         s = current()
-    show(s)
-    return 0
+    return s
 
 
 def settled(s: Status, pause: bool) -> bool:
     return s.paused == pause and s.battery != ("Charging" if pause else "Not charging")
+
+
+def stop_at(limit: int) -> int:
+    state = read_power_state()
+    s = Status.of(state)
+    if not s.can_pause:
+        print(describe(s).note or "No battery found.", file=sys.stderr)
+        return 1
+    try:
+        elevation = control.elevate(interactive=sys.stdin.isatty())
+        # The password is asked for now, once: the pause at the limit needs none.
+        writer = control.Writer(control.targets(state), elevation, PAUSE if s.paused else AUTO)
+    except control.ControlError as e:
+        print(e, file=sys.stderr)
+        return 1
+    try:
+        print(f"Charging will stop at {limit}%. Waiting… (Ctrl-C to cancel)", flush=True)
+        while not reached(s, limit):
+            time.sleep(WAIT_S)
+            writer.check()
+            s = current()
+        writer.write(PAUSE)
+        s = follow(pause=True)
+    except control.ControlError as e:
+        print(e, file=sys.stderr)
+        return 1
+    finally:
+        error = writer.close()
+    if not s.paused:
+        print(error or "Charging didn't pause.", file=sys.stderr)
+        return 1
+    print(f"Charging stopped at {s.level}%.")
+    show(s)
+    notify(f"Charging stopped at {s.level}%", f"The battery reached your {limit}% limit.")
+    return 0
+
+
+def notify(summary: str, body: str) -> None:
+    if shutil.which("notify-send"):
+        subprocess.Popen(
+            ["notify-send", "--app-name=Charge Toggle", summary, body],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+
+def percent(text: str) -> int:
+    """A limit given on the command line, such as 80 or 80%."""
+    try:
+        value = int(text.removesuffix("%"))
+    except ValueError:
+        value = 0
+    if value not in LIMITS:
+        raise argparse.ArgumentTypeError(
+            f"choose a percentage from {LIMITS.start} to {LIMITS.stop - 1}"
+        )
+    return value
 
 
 def window() -> int:
@@ -87,12 +152,13 @@ def uninstall_desktop() -> int:
 
 
 COMMANDS = {
-    None: window,
-    "status": status,
-    "pause": lambda: set_charging(pause=True),
-    "resume": lambda: set_charging(pause=False),
-    "install-desktop": install_desktop,
-    "uninstall-desktop": uninstall_desktop,
+    None: lambda args: window(),
+    "status": lambda args: status(),
+    "pause": lambda args: set_charging(pause=True),
+    "resume": lambda args: set_charging(pause=False),
+    "stop-at": lambda args: stop_at(args.percent),
+    "install-desktop": lambda args: install_desktop(),
+    "uninstall-desktop": lambda args: uninstall_desktop(),
 }
 
 
@@ -107,9 +173,14 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("status", help="show the battery and the charger")
     commands.add_parser("pause", help="stop charging (asks for your password)")
     commands.add_parser("resume", help="charge normally again (asks for your password)")
+    stop = commands.add_parser(
+        "stop-at", help="wait, then pause charging at a level (asks for your password once)"
+    )
+    stop.add_argument("percent", type=percent, help="the battery level, from 1 to 99")
     commands.add_parser("install-desktop", help="add Charge Toggle to the application menu")
     commands.add_parser("uninstall-desktop", help="remove it from the application menu")
     try:
-        return COMMANDS[parser.parse_args(argv).command]()
+        args = parser.parse_args(argv)
+        return COMMANDS[args.command](args)
     except KeyboardInterrupt:
         return 130

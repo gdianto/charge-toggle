@@ -23,10 +23,16 @@ def test_no_targets(tree):
         control.targets(read_power_state())
 
 
-@pytest.mark.parametrize("value", ["force-discharge", "auto; rm -rf /", ""])
+@pytest.mark.parametrize("value", ["force-discharge", "auto; rm -rf /", "auto\ninhibit-charge", ""])
 def test_only_two_values(value):
     with pytest.raises(ControlError, match="Refusing to write"):
         control.command(value, [BEHAVIOUR], [])
+    with pytest.raises(ControlError, match="Refusing to write"):
+        control.line(value)
+
+
+def test_line():
+    assert control.line("inhibit-charge") == "inhibit-charge\n"
 
 
 @pytest.mark.parametrize(
@@ -35,6 +41,8 @@ def test_only_two_values(value):
 def test_only_charge_behaviour_files(path):
     with pytest.raises(ControlError, match="Refusing to write to"):
         control.command("auto", [path], [])
+    with pytest.raises(ControlError, match="Refusing to write to"):
+        control.tee([path], [])
 
 
 def test_command(monkeypatch):
@@ -109,3 +117,44 @@ def test_real_tee(tmp_path):
         files.append(tmp_path / name / "charge_behaviour")
     control.write("inhibit-charge", [str(f) for f in files], elevation=[])  # no root needed here
     assert all(f.read_text() == "inhibit-charge" for f in files)
+
+
+def behaviour_files(tmp_path):
+    files = []
+    for name in ("BAT0", "BAT1"):
+        (tmp_path / name).mkdir()
+        files.append(tmp_path / name / "charge_behaviour")
+    return files
+
+
+def test_writer_with_real_tee(tmp_path):
+    files = behaviour_files(tmp_path)
+    writer = control.Writer([str(f) for f in files], elevation=[], probe="auto")
+    writer.check()  # still running
+    writer.write("inhibit-charge")
+    writer.write("auto")
+    assert writer.close() is None
+    assert all(f.read_text() == "auto\ninhibit-charge\nauto\n" for f in files)
+    with pytest.raises(ControlError, match="Stopped"):
+        writer.write("inhibit-charge")
+
+
+@pytest.mark.parametrize(
+    ("script", "message"),
+    [("exit 126", "Cancelled."), ("exit 127", "Not authorized."), ("echo 'no way' >&2; exit 1", "no way")],
+)  # fmt: skip
+def test_writer_that_never_runs(script, message):
+    def popen(args, **kwargs):
+        return subprocess.Popen(["sh", "-c", script], **kwargs)  # ends without echoing
+
+    with pytest.raises(ControlError, match=message):
+        control.Writer([BEHAVIOUR], ["pkexec"], "auto", popen=popen)
+
+
+def test_writer_that_stops(tmp_path):
+    [file, _] = behaviour_files(tmp_path)
+    writer = control.Writer([str(file)], elevation=[], probe="auto")
+    writer.process.kill()
+    writer.process.wait()
+    with pytest.raises(ControlError, match="exit code -9"):
+        writer.check()

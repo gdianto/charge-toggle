@@ -2,7 +2,7 @@ from dataclasses import replace
 
 import pytest
 
-from charge_toggle.status import Status, describe
+from charge_toggle.status import Status, describe, reached
 from charge_toggle.sysfs import read_power_state
 
 CHARGING = Status(
@@ -57,6 +57,23 @@ def test_level():
 def test_no_battery():
     view = describe(replace(CHARGING, has_battery=False, can_pause=False, level=None, flow=None))
     assert (view.level, view.battery, view.note) == ("—", "No battery", None)
+
+
+@pytest.mark.parametrize(
+    ("s", "limit", "expected"),
+    [
+        (CHARGING, 80, False),  # 72% charging, below the limit
+        (CHARGING, 72, True),  # at it
+        (CHARGING, 60, True),  # above it, for example after lowering the limit
+        (replace(CHARGING, paused=True), 60, False),  # already pausing
+        (PAUSED, 60, False),
+        (replace(CHARGING, battery="Full"), 60, False),
+        (replace(CHARGING, level=None), 60, False),
+        (replace(CHARGING, can_pause=False), 60, False),
+    ],
+)  # fmt: skip
+def test_reached(s, limit, expected):
+    assert reached(s, limit) == expected
 
 
 def test_shortfall_is_reported():
