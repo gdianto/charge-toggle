@@ -65,9 +65,10 @@ def test_no_battery():
         (CHARGING, 80, False),  # 72% charging, below the limit
         (CHARGING, 72, True),  # at it
         (CHARGING, 60, True),  # above it, for example after lowering the limit
-        (replace(CHARGING, paused=True), 60, False),  # already pausing
-        (PAUSED, 60, False),
-        (replace(CHARGING, battery="Full"), 60, False),
+        (PAUSED, 60, True),  # already paused: nothing to write, but the limit holds
+        (replace(PAUSED, paused=False), 60, True),  # the firmware isn't charging right now
+        (replace(CHARGING, battery="Full"), 60, True),
+        (replace(HELPING, paused=False, ac=False), 60, False),  # on battery: nothing to pause
         (replace(CHARGING, level=None), 60, False),
         (replace(CHARGING, can_pause=False), 60, False),
     ],

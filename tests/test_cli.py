@@ -146,12 +146,36 @@ def test_stop_at(tree, capsys, monkeypatch):
     assert notes == ["Charging stopped at 40%"]
 
 
-def test_stop_at_a_level_already_reached(tree, capsys, monkeypatch):
-    root, log = tree("thinkpad-t14s-gen4"), []
+@pytest.mark.parametrize("now", ["Charging", "Not charging", "Full"])
+def test_stop_at_a_level_already_reached(tree, capsys, monkeypatch, now):
+    root, log = tree("thinkpad-t14s-gen4", {"BAT0": {"status": now}}), []
     monkeypatch.setattr(control, "Writer", FakeWriter(root, log, **PAUSED))
-    code, out, _ = run(capsys, "stop-at", "30%")
-    assert (code, out[1]) == (0, "Charging stopped at 37%.")
-    assert ("write", "inhibit-charge") in log
+    code, out, _ = run(capsys, "stop-at", "30%")  # 37% already
+    assert (code, out[0]) == (0, "Charging stopped at 37%.")  # at once, without waiting
+    assert log == [("probe", "auto"), ("write", "inhibit-charge"), ("close",)]
+
+
+def test_stop_at_when_already_paused_above_the_level(tree, capsys, monkeypatch):
+    tree("thinkpad-t14s-gen4", {"BAT0": PAUSED})
+    monkeypatch.setattr(control, "Writer", lambda *args: pytest.fail("asked for a password"))
+    code, out, _ = run(capsys, "stop-at", "30")
+    assert (code, out[0]) == (0, "Charging is already paused at 37%.")
+
+
+def test_stop_at_waits_for_the_charger(tree, capsys, monkeypatch):
+    root, log = tree("thinkpad-t14s-gen4", NO_CHARGER), []
+    writer = FakeWriter(root, log, **PAUSED)
+    plugged = {"AC": {"online": "1"}, "BAT0": {"status": "Charging"}}
+
+    def check():
+        for supply, attrs in plugged.items():
+            for attr, text in attrs.items():
+                (root / supply / attr).write_text(text + "\n")
+
+    writer.check = check  # the charger is plugged in while it waits
+    monkeypatch.setattr(control, "Writer", writer)
+    code, out, _ = run(capsys, "stop-at", "30")
+    assert (code, out[:2]) == (0, ["Charging will stop at 30%. Waiting… (Ctrl-C to cancel)", "Charging stopped at 37%."])  # fmt: skip
 
 
 def test_stop_at_when_charging_does_not_pause(tree, capsys, monkeypatch):

@@ -195,6 +195,59 @@ def test_limit_reached(tree, root_tee):
     assert written.read_text() == "auto\ninhibit-charge\n"  # the probe, then the pause
 
 
+@pytest.mark.parametrize("now", ["Not charging", "Full"])
+def test_limit_turned_on_above_the_level_while_not_charging(tree, root_tee, now):
+    root = tree(THINKPAD, {"BAT0": {"status": now, "power_now": "0"}})  # 37%, not paused
+    written, _ = root_tee
+    notes = []
+    w = window(notes)
+    writer = arm(w, 30)  # pauses at once
+    assert w.stopping
+    answer(root, **PAUSED)
+    w.refresh()
+    assert notes == ["Charging stopped at 37%"]
+    disarm(w, writer)
+    assert written.read_text() == "auto\ninhibit-charge\n"
+
+
+def test_limit_turned_on_while_already_paused_above_the_level(tree, root_tee):
+    tree(THINKPAD, {"BAT0": PAUSED})  # 37%
+    written, _ = root_tee
+    notes = []
+    w = window(notes)
+    writer = arm(w, 30)
+    w.refresh()
+    assert notes == ["Charging stopped at 37%"]  # said once, nothing more to write
+    assert [box.text() for box in w.findChildren(QMessageBox)] == ["Charging stopped at 37%"]
+    disarm(w, writer)
+    assert written.read_text() == "inhibit-charge\n"  # only the probe
+
+
+def test_limit_pauses_again_after_replugging(tree, root_tee):
+    root = tree(THINKPAD, {"BAT0": PAUSED})  # 37%
+    written, _ = root_tee
+    notes = []
+    w = window(notes)
+    writer = arm(w, 30)
+    # Unplugged: the ThinkPad goes back to charging normally.
+    for charger in ("AC", "ucsi-source-psy-USBC000:001"):
+        (root / charger / "online").write_text("0\n")
+    answer(root, charge_behaviour="[auto] inhibit-charge force-discharge", status="Discharging")
+    w.refresh()
+    assert not w.stopping
+    # Plugged in again, still above the limit.
+    for charger in ("AC", "ucsi-source-psy-USBC000:001"):
+        (root / charger / "online").write_text("1\n")
+    answer(root, status="Charging")
+    w.refresh()
+    assert w.stopping
+    answer(root, **PAUSED)
+    w.refresh()
+    assert notes == ["Charging stopped at 37%", "Charging stopped at 37%"]
+    disarm(w, writer)
+    assert written.read_text() == "inhibit-charge\ninhibit-charge\n"  # the probe, the pause
+
+
 def test_limit_not_reached(tree, root_tee):
     tree(THINKPAD)
     written, _ = root_tee

@@ -79,14 +79,11 @@ class View:
 
 
 def reached(s: Status, limit: int) -> bool:
-    """The battery is charging and has reached the limit: time to pause."""
-    return (
-        s.can_pause
-        and not s.paused
-        and s.battery == "Charging"
-        and s.level is not None
-        and s.level >= limit
-    )
+    """The charger is connected and the battery is at the limit or above it.
+
+    Charging should then be paused, whether the battery is charging right now or not.
+    """
+    return s.can_pause and s.ac and s.level is not None and s.level >= limit
 
 
 def shortfall(s: Status) -> float:

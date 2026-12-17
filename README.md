@@ -52,11 +52,12 @@ Charging stopped at 80%.
 65 W charger · enough on its own
 ```
 
-This asks for your password once, when you turn the limit on. charge-toggle then watches the
-battery and pauses charging when it reaches the level, with a notification. The limit lasts while
-the window (or `stop-at`) is open, so closing the window while the limit is on asks you first. The
-window remembers the level, but the switch starts off each time you open it. While the limit is
-on, the charging switch needs no password either.
+This asks for your password once, when you turn the limit on. charge-toggle then watches the battery
+and pauses charging when it reaches the level, with a notification. If the battery is already at the
+level or above, charging pauses right away. The limit lasts while the window (or `stop-at`) is open,
+so closing the window while the limit is on asks you first. The window remembers the level, but the
+switch starts off each time you open it. While the limit is on, the charging switch needs no
+password either.
 
 ## Compatibility
 
@@ -80,7 +81,8 @@ Windows and macOS have no documented way to do this, so charge-toggle is Linux o
   `/sys/class/power_supply`; resuming writes `auto`. Nothing else is changed.
 - Only that write needs root. It runs `tee` through `pkexec`, or `sudo` in a plain terminal.
 - While a limit is on, that `tee` keeps running, which is why the password is asked only once.
-  When the battery reaches the level, charge-toggle sends it `inhibit-charge`. Turning the limit
+  Whenever the charger is connected and the battery is at the level or above, charge-toggle sends
+  it `inhibit-charge`, so the limit also holds after you unplug and plug back in. Turning the limit
   off or closing the window ends it, so nothing keeps running in the background.
 - If the battery keeps discharging for 10 seconds while the charger is connected, the charger is
   too weak for the current load. The window marks it in amber and sends a notification.

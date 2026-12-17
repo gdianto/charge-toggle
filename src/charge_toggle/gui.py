@@ -84,6 +84,7 @@ class Window(QWidget):
         self.writer: QProcess | None = None
         self.armed = False  # the writer runs: the password was accepted
         self.stopping = False  # the limit was reached and the pause is on its way
+        self.announced = False  # the alert for the current pause was shown
 
         self.setWindowTitle("Charge Toggle")
         self.level = QLabel()
@@ -168,16 +169,8 @@ class Window(QWidget):
                 f"The battery is supplying {view.shortfall:.0f} W while plugged in.",
             )
 
-        if self.armed and not self.stopping and reached(s, self.limit.value()):
-            self.stopping = True
-            self.writer.write(control.line(PAUSE).encode())
-            QTimer.singleShot(500, self, self.refresh)
-        elif self.stopping and s.paused:
-            self.stopping = False
-            self.alert(
-                f"Charging stopped at {view.level}",
-                f"The battery reached your {self.limit.value()}% limit.",
-            )
+        if self.armed:
+            self.enforce(s, view.level)
 
         authorizing = self.writer is not None and not self.armed
         if self.process is None:
@@ -187,6 +180,26 @@ class Window(QWidget):
         self.limit_box.setVisible(s.can_pause)
         self.limit_switch.setChecked(self.writer is not None)
         self.limit_switch.setEnabled(not authorizing)
+
+    def enforce(self, s: Status, level: str) -> None:
+        """Pauses charging while the battery is at the limit or above it, and says so once."""
+        if s.paused or not s.ac:
+            self.stopping = False  # the pause arrived, or the charger is gone
+        if not s.paused or not s.ac:
+            self.announced = False  # the next pause gets its own alert
+        limit = self.limit.value()
+        if not reached(s, limit):
+            return
+        if s.paused:
+            if not self.announced:
+                self.announced = True
+                self.alert(
+                    f"Charging stopped at {level}", f"The battery reached your {limit}% limit."
+                )
+        elif not self.stopping:
+            self.stopping = True
+            self.writer.write(control.line(PAUSE).encode())
+            QTimer.singleShot(500, self, self.refresh)
 
     def alert(self, summary: str, body: str) -> None:
         """A desktop notification, and a message in the window that doesn't block it."""
@@ -284,7 +297,7 @@ class Window(QWidget):
 
     def stop_writer(self) -> None:
         writer, self.writer = self.writer, None
-        self.armed = self.stopping = False
+        self.armed = self.stopping = self.announced = False
         if writer is not None:
             writer.closeWriteChannel()  # tee reads the end of its input and exits
 
@@ -321,7 +334,7 @@ class Window(QWidget):
         writer.deleteLater()
         if writer is not self.writer:
             return  # stopped on purpose
-        self.writer, self.armed, self.stopping = None, False, False
+        self.stop_writer()
         self.refresh()
         if code != 126:  # 126: the password dialog was cancelled
             QMessageBox.warning(self, "Charge Toggle", control.failure(code, err))
@@ -330,7 +343,7 @@ class Window(QWidget):
         writer = self.sender()
         if error != QProcess.ProcessError.FailedToStart or writer is not self.writer:
             return
-        self.writer, self.armed, self.stopping = None, False, False
+        self.stop_writer()
         writer.deleteLater()
         self.refresh()
         QMessageBox.warning(self, "Charge Toggle", f"Couldn't start {writer.program()}.")

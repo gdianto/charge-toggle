@@ -74,6 +74,10 @@ def stop_at(limit: int) -> int:
     if not s.can_pause:
         print(describe(s).note or "No battery found.", file=sys.stderr)
         return 1
+    if s.paused and reached(s, limit):  # nothing to wait for, nothing to write
+        print(f"Charging is already paused at {s.level}%.")
+        show(s)
+        return 0
     try:
         elevation = control.elevate(interactive=sys.stdin.isatty())
         # The password is asked for now, once: the pause at the limit needs none.
@@ -82,13 +86,15 @@ def stop_at(limit: int) -> int:
         print(e, file=sys.stderr)
         return 1
     try:
-        print(f"Charging will stop at {limit}%. Waiting… (Ctrl-C to cancel)", flush=True)
+        if not reached(s, limit):
+            print(f"Charging will stop at {limit}%. Waiting… (Ctrl-C to cancel)", flush=True)
         while not reached(s, limit):
             time.sleep(WAIT_S)
             writer.check()
             s = current()
-        writer.write(PAUSE)
-        s = follow(pause=True)
+        if not s.paused:
+            writer.write(PAUSE)
+            s = follow(pause=True)
     except control.ControlError as e:
         print(e, file=sys.stderr)
         return 1
